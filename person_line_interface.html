@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Видеоаналитика v4: Сохранение линий в SQLite + 10 уникальных полноростовых CCTV-видео</title>
+<title>Видеоаналитика v7: VK / Яндекс Диск / YouTube / GitHub + Полигоны + SQLite</title>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.17.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <style>
@@ -408,6 +408,45 @@
 }
 
 
+
+  .add-ds-panel {
+    display: none;
+    background: var(--panel-alt);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 10px 12px;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .add-ds-panel.open { display: flex; }
+  .add-ds-tabs { display: flex; gap: 6px; }
+  .add-ds-tabs button { flex: 1; font-size: 0.77rem; padding: 5px 8px; }
+  .add-ds-panel input[type="text"], .add-ds-panel input[type="url"], .add-ds-panel select {
+    width: 100%;
+    min-width: 0;
+    background: var(--bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 0.8rem;
+  }
+  .add-ds-row { display: flex; gap: 8px; align-items: center; }
+  .add-ds-status { font-size: 0.76rem; color: #93c5fd; min-height: 16px; }
+  .btn-del-row {
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--muted);
+    padding: 2px 6px;
+    font-size: 0.75rem;
+    border-radius: 4px;
+  }
+  .btn-del-row:hover {
+    color: #fca5a5;
+    border-color: var(--red);
+    background: rgba(239, 68, 68, 0.15);
+  }
+
 </style>
 </head>
 <body>
@@ -415,7 +454,7 @@
 <header>
   <div class="brand">
     <h1>
-      Видеоаналитика v4: Автосохранение линий в SQLite + 10 уникальных полноростовых CCTV-видео
+      Видеоаналитика v7: Автосохранение полигонов в SQLite + Свои датасеты
       <span id="lineSavedBadge" class="badge badge-ok">Область сохраняется для каждого видео</span>
       <span id="dbConnectionBadge" class="badge badge-warn">Проверка БД SQLite...</span>
     </h1>
@@ -449,7 +488,7 @@
 <div class="main-grid">
   <div class="card">
     <div class="card-title">
-      <span>Выбор любого из 10 уникальных полноростовых видео из SQL (<code>video_datasets</code>)</span>
+      <span>Выбор видео из локальной БД SQLite (<code>video_datasets</code>)</span>
       <div style="display: flex; gap: 12px; align-items: center; flex-shrink: 0;">
         <span id="videoProgressText" style="font-size:0.78rem;color:var(--muted); text-align: right; font-variant-numeric: tabular-nums;">Кадр: 0.0 сек</span>
         <div class="live-counter">
@@ -477,10 +516,11 @@
       <div class="burger-content">
         <div class="controls-row">
           <button id="btnDrawLine" class="btn-warn">Нарисовать зону</button>
-          <button id="btnResetLine" title="Возвращает заводскую линию только для текущего видео">Сбросить к заводской зоне</button>
-          <button id="btnServerDownloadAll" title="Скачать все 10 уникальных оригиналов видео в папку datasets/raw_videos/">Скачать все 10 видео на диск</button>
+          <button id="btnDelLastZone"  title="Удаляет последнюю нарисованную зону">Удалить последнюю зону</button>
+          <button id="btnResetLine" class="btn-danger" title="Возвращает заводскую линию только для текущего видео">Сбросить всё</button>
+          <button id="btnServerDownloadAll" title="Скачать все 10 уникальных оригиналов видео в папку datasets/raw_videos/">Скачать все видео на диск</button>
           <button id="btnServerTrain" title="Запускает дообучение YOLO 80/20 (8 Train / 2 Val)">Дообучить YOLO 80/20</button>
-          <button id="btnRecordWebm" class="btn-danger">Записать ролик (.webm)</button>
+          <button id="btnRecordWebm" >Записать ролик (.webm)</button>
         </div>
       </div>
     </details>
@@ -507,18 +547,51 @@
   <div style="display:flex;flex-direction:column;gap:14px; min-width: 0;">
     <div class="card">
       <div class="card-title">
-        <span>Каталог 10 уникальных видео в SQLite (кликните по строке для выбора)</span>
-        <span class="badge badge-ok">80% Train (8) / 20% Val (2)</span>
+        <span id="catalogCountLabel">Каталог видео в SQLite</span>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <span id="splitSummaryBadge" class="badge badge-ok">Train / Val</span>
+          <button id="btnToggleAddDataset" class="btn-green">+ Добавить датасет</button>
+        </div>
       </div>
+
+      <div id="addDatasetPanel" class="add-ds-panel">
+        <div class="add-ds-tabs">
+          <button id="tabAddByUrl" class="btn-primary">По ссылке (VK / Я.Диск / YouTube / URL)</button>
+          <button id="tabAddByFile">Загрузить файл (.mp4 с ПК)</button>
+        </div>
+
+        <div id="addByUrlBox" style="display:flex;flex-direction:column;gap:6px;">
+          <input type="url" id="newDsUrl" placeholder="Вставьте ссылку: VK Видео, Яндекс Диск, YouTube, GitHub или .mp4">
+        </div>
+
+        <div id="addByFileBox" style="display:none;flex-direction:column;gap:6px;">
+          <input type="file" id="newDsFile" accept="video/mp4,video/webm,video/*" style="font-size:0.78rem;color:var(--text);">
+        </div>
+
+        <div class="add-ds-row">
+          <input type="text" id="newDsTitle" placeholder="Название / описание камеры (необязательно)" style="flex:2;">
+          <select id="newDsSplit" style="flex:1;">
+            <option value="train">TRAIN (80%)</option>
+            <option value="val">VAL (20%)</option>
+          </select>
+        </div>
+
+        <div class="add-ds-row" style="justify-content:space-between;">
+          <span id="addDsStatus" class="add-ds-status">Разрешение и FPS определятся автоматически, зона изначально пустая.</span>
+          <button id="btnSubmitAddDataset" class="btn-green" style="white-space:nowrap;">Добавить в БД</button>
+        </div>
+      </div>
+
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th style="width: 7%;">#</th>
-              <th style="width: 16%;">Выборка</th>
-              <th style="width: 25%;">Видеофайл</th>
-              <th style="width: 16%;">Линия / Кэш</th>
-              <th style="width: 36%;">Описание камеры</th>
+              <th style="width: 6%;">#</th>
+              <th style="width: 14%;">Выборка</th>
+              <th style="width: 24%;">Видеофайл</th>
+              <th style="width: 18%;">Зона / Кэш</th>
+              <th style="width: 32%;">Описание камеры</th>
+              <th style="width: 6%;"></th>
             </tr>
           </thead>
           <tbody id="sqlTableBody"></tbody>
@@ -564,8 +637,8 @@ let SQL_VIDEOS = [
     source_provider: "Intel IoT / Industrial Zone CCTV",
     split_group: "train",
     direct_url: "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/worker-zone-detection.mp4",
-    default_polygon: "[[0.18, 0.62], [0.84, 0.62], [0.84, 0.95], [0.18, 0.95]]",
-    factory_polygon: "[[0.18, 0.62], [0.84, 0.62], [0.84, 0.95], [0.18, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №1 (Цех/Зона): рабочий в полный рост заходит в контролируемую зону и выходит обратно",
     is_downloaded: 0
@@ -576,8 +649,8 @@ let SQL_VIDEOS = [
     source_provider: "Intel IoT / Overhead Passage CCTV",
     split_group: "train",
     direct_url: "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/people-detection.mp4",
-    default_polygon: "[[0.15, 0.58], [0.85, 0.58], [0.85, 0.95], [0.15, 0.95]]",
-    factory_polygon: "[[0.15, 0.58], [0.85, 0.58], [0.85, 0.95], [0.15, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №2 (Верхний ракурс): несколько человек в полный рост проходят через контрольный створ",
     is_downloaded: 0
@@ -588,8 +661,8 @@ let SQL_VIDEOS = [
     source_provider: "Intel IoT / Checkpoint CCTV",
     split_group: "train",
     direct_url: "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/one-by-one-person-detection.mp4",
-    default_polygon: "[[0.18, 0.64], [0.82, 0.64], [0.82, 0.95], [0.18, 0.95]]",
-    factory_polygon: "[[0.18, 0.64], [0.82, 0.64], [0.82, 0.95], [0.18, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №3 (Проходная): люди по одному в полный рост пересекают границу коридора",
     is_downloaded: 0
@@ -600,8 +673,8 @@ let SQL_VIDEOS = [
     source_provider: "Intel IoT / Corridor Aisle CCTV",
     split_group: "train",
     direct_url: "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/store-aisle-detection.mp4",
-    default_polygon: "[[0.20, 0.62], [0.80, 0.62], [0.80, 0.95], [0.20, 0.95]]",
-    factory_polygon: "[[0.20, 0.62], [0.80, 0.62], [0.80, 0.95], [0.20, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №4 (Длинный проход): люди в полный рост идут вдоль стеллажей и пересекают черту",
     is_downloaded: 0
@@ -612,8 +685,8 @@ let SQL_VIDEOS = [
     source_provider: "YOLO26 Vision Studio / Street CCTV",
     split_group: "train",
     direct_url: "https://raw.githubusercontent.com/aparsoft/yolo-streamlit-detection-tracking/master/videos/pedestrians_summer_street.mp4",
-    default_polygon: "[[0.14, 0.60], [0.86, 0.60], [0.86, 0.95], [0.14, 0.95]]",
-    factory_polygon: "[[0.14, 0.60], [0.86, 0.60], [0.86, 0.95], [0.14, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №5 (Уличный переход): плотный встречный поток пешеходов в полный рост",
     is_downloaded: 0
@@ -624,8 +697,8 @@ let SQL_VIDEOS = [
     source_provider: "Roboflow Supervision / High-Angle Zone",
     split_group: "train",
     direct_url: "https://media.roboflow.com/supervision/video-examples/people-walking.mp4",
-    default_polygon: "[[0.12, 0.55], [0.88, 0.55], [0.88, 0.95], [0.12, 0.95]]",
-    factory_polygon: "[[0.12, 0.55], [0.88, 0.55], [0.88, 0.95], [0.12, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №6 (Высотный обзор сверху): поток людей в полный рост идет через широкую площадку",
     is_downloaded: 0
@@ -636,8 +709,8 @@ let SQL_VIDEOS = [
     source_provider: "Roboflow Supervision / Perimeter Square",
     split_group: "train",
     direct_url: "https://media.roboflow.com/supervision/video-examples/market-square.mp4",
-    default_polygon: "[[0.15, 0.60], [0.85, 0.60], [0.85, 0.95], [0.15, 0.95]]",
-    factory_polygon: "[[0.15, 0.60], [0.85, 0.60], [0.85, 0.95], [0.15, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №7 (Периметр площади): люди в полный рост входят и выходят из контролируемого сектора",
     is_downloaded: 0
@@ -648,8 +721,8 @@ let SQL_VIDEOS = [
     source_provider: "Roboflow Supervision / Indoor Hall Zone",
     split_group: "train",
     direct_url: "https://media.roboflow.com/supervision/video-examples/grocery-store.mp4",
-    default_polygon: "[[0.16, 0.64], [0.84, 0.64], [0.84, 0.95], [0.16, 0.95]]",
-    factory_polygon: "[[0.16, 0.64], [0.84, 0.64], [0.84, 0.95], [0.16, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №8 (Внутренний зал): перемещение людей в полный рост через границу рабочей зоны",
     is_downloaded: 0
@@ -660,8 +733,8 @@ let SQL_VIDEOS = [
     source_provider: "Intel IoT / Outdoor Gate CCTV (Val)",
     split_group: "val",
     direct_url: "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/person-bicycle-car-detection.mp4",
-    default_polygon: "[[0.15, 0.64], [0.85, 0.64], [0.85, 0.95], [0.15, 0.95]]",
-    factory_polygon: "[[0.15, 0.64], [0.85, 0.64], [0.85, 0.95], [0.15, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №9 (Проверка 20% Val — Въездные ворота): проход человека в полный рост мимо транспорта",
     is_downloaded: 0
@@ -672,8 +745,8 @@ let SQL_VIDEOS = [
     source_provider: "Roboflow Supervision / Transit Corridor (Val)",
     split_group: "val",
     direct_url: "https://media.roboflow.com/supervision/video-examples/subway.mp4",
-    default_polygon: "[[0.16, 0.62], [0.84, 0.62], [0.84, 0.95], [0.16, 0.95]]",
-    factory_polygon: "[[0.16, 0.62], [0.84, 0.62], [0.84, 0.95], [0.16, 0.95]]",
+    default_polygon: "[]",
+    factory_polygon: "[]",
     zone_side: 1, has_custom_line: 0,
     scene_description: "Камера №10 (Проверка 20% Val — Вестибюль и турникеты): пересечение людьми рубежа контроля",
     is_downloaded: 0
@@ -719,7 +792,8 @@ const canvas = document.getElementById("mainCanvas");
 const ctx = canvas.getContext("2d");
 
 let activeVideo = SQL_VIDEOS[0];
-let currentPolygon = JSON.parse(activeVideo.default_polygon || "[]").map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height}));
+let currentPolygons = [];
+let drawingPolygon = [];
 let isDrawingPolygon = false;
 let mousePos = null;
 
@@ -747,7 +821,8 @@ class PersistentPersonTracker {
     this.reidTtlMs = 8000;
     this.maxCoastFrames = 18;
     this.maxMatchDist = 270;
-    this.emaAlpha = 0.42;
+    this.emaAlpha = 0.40;
+    this.zoneConfirmFrames = 2;
   }
 
   reset() {
@@ -770,92 +845,117 @@ class PersistentPersonTracker {
   static isPointInPolygon(point, polygon) {
     if (!polygon || polygon.length < 3) return false;
     let inside = false;
-    for (let i = 0, j = polygon.length - 1; i <polygon.length; j = i++) {
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
       const xi = polygon[i].x, yi = polygon[i].y;
       const xj = polygon[j].x, yj = polygon[j].y;
-      const intersect = ((yi > point.y) !== (yj > point.y)) && (point.x < (xj - xi) * (point.y - yi) / (yj - yi) + xi);
+      const intersect = ((yi > point.y) !== (yj > point.y)) &&
+        (point.x < (xj - xi) * (point.y - yi) / ((yj - yi) || 1e-9) + xi);
       if (intersect) inside = !inside;
     }
     return inside;
   }
-  
 
   update(rawDetections) {
     const now = performance.now();
-    const matchedIds = new Set();
-    const sorted = [...rawDetections].sort((a, b) => b.conf - a.conf);
+    const hasZone = currentPolygons && currentPolygons.length >= 0;
 
-    for (const det of sorted) {
+
+    // 1. Глобальный расчет оценок всех пар (детекция, трек)
+    const pairs = [];
+    for (let di = 0; di < rawDetections.length; di++) {
+      const det = rawDetections[di];
       const dcx = det.x + det.w * 0.5;
       const dcy = det.y + det.h * 0.5;
-
-      let bestId = null;
-      let bestScore = -99999;
+      const dw = Math.max(8, det.w);
+      const dh = Math.max(12, det.h);
 
       for (const [tid, tr] of this.tracks.entries()) {
-        if (matchedIds.has(tid)) continue;
         if ((now - tr.lastSeen) > this.reidTtlMs) continue;
-
-        const predBox = { x: tr.x + tr.vx, y: tr.y + tr.vy, w: tr.w, h: tr.h };
+        const coastScale = Math.min(4, tr.missedFrames + 1);
+        const predBox = {
+          x: tr.x + tr.vx * coastScale * 0.5,
+          y: tr.y + tr.vy * coastScale * 0.5,
+          w: tr.w,
+          h: tr.h
+        };
         const pcx = predBox.x + predBox.w * 0.5;
         const pcy = predBox.y + predBox.h * 0.5;
+        const pw = Math.max(8, predBox.w);
+        const ph = Math.max(12, predBox.h);
 
         const dist = Math.hypot(dcx - pcx, dcy - pcy);
+        const normDist = dist / Math.max(ph, 45);
         const iouVal = PersistentPersonTracker.iou(det, predBox);
-        const sizeSim = Math.min(det.h, tr.h) / Math.max(det.h, tr.h, 1);
+        const hSim = Math.min(dh, ph) / Math.max(dh, ph);
+        const wSim = Math.min(dw, pw) / Math.max(dw, pw);
 
         if (dist > this.maxMatchDist && iouVal < 0.06) continue;
+        if (normDist > 2.8 && iouVal < 0.05) continue;
 
-        const score = (iouVal * 240) - dist + (sizeSim * 50);
-        if (score > bestScore) {
-          bestScore = score;
-          bestId = tid;
-        }
-      }
-
-      if (bestId === null) {
-        if (det.conf < 40.0) continue;
-        const newId = this.nextId++;
-        const footX = det.x + det.w * 0.5;
-        const footY = det.y + det.h;
-        const initInZone = PersistentPersonTracker.isPointInPolygon({ x: footX, y: footY}, currentPolygon);
-
-        this.tracks.set(newId, {
-          id: newId,
-          x: det.x, y: det.y, w: det.w, h: det.h,
-          vx: 0, vy: 0,
-          conf: det.conf,
-          lastSeen: now,
-          missedFrames: 0,
-          hits: 1,
-          inZone: initInZone,
-          prevInZone: initInZone,
-          history: [{ x: footX, y: footY }]
-        });
-        matchedIds.add(newId);
-      } else {
-        const tr = this.tracks.get(bestId);
-        const oldCx = tr.x + tr.w * 0.5;
-        const oldCy = tr.y + tr.h * 0.5;
-        const a = this.emaAlpha;
-
-        tr.x = (1 - a) * tr.x + a * det.x;
-        tr.y = (1 - a) * tr.y + a * det.y;
-        tr.w = (1 - a) * tr.w + a * det.w;
-        tr.h = (1 - a) * tr.h + a * det.h;
-
-        const newCx = tr.x + tr.w * 0.5;
-        const newCy = tr.y + tr.h * 0.5;
-        tr.vx = 0.65 * tr.vx + 0.35 * (newCx - oldCx);
-        tr.vy = 0.65 * tr.vy + 0.35 * (newCy - oldCy);
-        tr.conf = 0.65 * tr.conf + 0.35 * det.conf;
-        tr.lastSeen = now;
-        tr.missedFrames = 0;
-        tr.hits += 1;
-        matchedIds.add(bestId);
+        const score = (iouVal * 260) - (normDist * 95) + (hSim * 45) + (wSim * 20);
+        pairs.push({ score, di, tid });
       }
     }
 
+    // 2. Глобальное 1-к-1 сопоставление
+    pairs.sort((a, b) => b.score - a.score);
+    const matchedDets = new Set();
+    const matchedIds = new Set();
+
+    for (const pair of pairs) {
+      if (matchedDets.has(pair.di) || matchedIds.has(pair.tid)) continue;
+      matchedDets.add(pair.di);
+      matchedIds.add(pair.tid);
+
+      const det = rawDetections[pair.di];
+      const tr = this.tracks.get(pair.tid);
+      const oldCx = tr.x + tr.w * 0.5;
+      const oldCy = tr.y + tr.h * 0.5;
+      const a = this.emaAlpha;
+
+      tr.x = (1 - a) * tr.x + a * det.x;
+      tr.y = (1 - a) * tr.y + a * det.y;
+      tr.w = (1 - a) * tr.w + a * det.w;
+      tr.h = (1 - a) * tr.h + a * det.h;
+
+      const newCx = tr.x + tr.w * 0.5;
+      const newCy = tr.y + tr.h * 0.5;
+      tr.vx = 0.60 * tr.vx + 0.40 * (newCx - oldCx);
+      tr.vy = 0.60 * tr.vy + 0.40 * (newCy - oldCy);
+      tr.conf = 0.60 * tr.conf + 0.40 * det.conf;
+      tr.lastSeen = now;
+      tr.missedFrames = 0;
+      tr.hits += 1;
+    }
+
+    // 3. Новые треки
+    for (let di = 0; di < rawDetections.length; di++) {
+      if (matchedDets.has(di)) continue;
+      const det = rawDetections[di];
+      if (det.conf < 40.0) continue;
+
+      const newId = this.nextId++;
+      const footX = det.x + det.w * 0.5;
+      const footY = det.y + det.h;
+      const initInZone = hasZone ? currentPolygons.some(poly => PersistentPersonTracker.isPointInPolygon({ x: footX, y: footY }, poly)) : false;
+
+      this.tracks.set(newId, {
+        id: newId,
+        x: det.x, y: det.y, w: det.w, h: det.h,
+        vx: 0, vy: 0,
+        conf: det.conf,
+        lastSeen: now,
+        missedFrames: 0,
+        hits: 1,
+        inZone: initInZone,
+        zoneStreakState: initInZone,
+        zoneStreakCount: this.zoneConfirmFrames,
+        history: [{ x: footX, y: footY }]
+      });
+      matchedIds.add(newId);
+    }
+
+    // 4. Обновление видимых треков + гистерезис входа/выхода
     const visible = [];
     for (const [tid, tr] of this.tracks.entries()) {
       if (!matchedIds.has(tid)) {
@@ -878,19 +978,24 @@ class PersistentPersonTracker {
       const footY = tr.y + tr.h;
       tr.history.push({ x: footX, y: footY });
       if (tr.history.length > 30) tr.history.shift();
-      const currInZone = PersistentPersonTracker.isPointInPolygon({ x: footX, y: footY }, currentPolygon);
 
-      if (!tr.prevInZone && currInZone) {
-        tr.inZone = true;
-        recordZoneEvent(tr.id, tr.conf, footX, footY, "ВХОД В ЗОНУ (ПЕРЕСЕК)");
-      } else if (tr.prevInZone && !currInZone) {
+      if (!hasZone) {
         tr.inZone = false;
-        recordZoneEvent(tr.id, tr.conf, footX, footY, "ВЫХОД ИЗ ЗОНЫ (СНЯТ)");
+        tr.zoneStreakState = false;
+        tr.zoneStreakCount = 0;
       } else {
-        tr.inZone = currInZone;
+        const rawInZone = hasZone ? currentPolygons.some(poly => PersistentPersonTracker.isPointInPolygon({ x: footX, y: footY }, poly)) : false;
+        if (rawInZone === tr.zoneStreakState) {
+          tr.zoneStreakCount += 1;
+        } else {
+          tr.zoneStreakState = rawInZone;
+          tr.zoneStreakCount = 1;
+        }
+        if (tr.zoneStreakCount >= this.zoneConfirmFrames && rawInZone !== tr.inZone) {
+          tr.inZone = rawInZone;
+          recordZoneEvent(tr.id, tr.conf, footX, footY, rawInZone ? "ВХОД В ЗОНУ (ПЕРЕСЕК)" : "ВЫХОД ИЗ ЗОНЫ (СНЯТ)");
+        }
       }
-
-      tr.prevInZone = currInZone;
 
       visible.push({
         id: tr.id,
@@ -932,11 +1037,19 @@ async function initBrowserNeuralNetwork() {
 }
 
 function renderSqlCatalog() {
+  const trainCount = SQL_VIDEOS.filter(v => v.split_group === "train").length;
+  const valCount = SQL_VIDEOS.length - trainCount;
+  const catLbl = document.getElementById("catalogCountLabel");
+  if (catLbl) catLbl.textContent = `Каталог видео в SQLite (${SQL_VIDEOS.length} шт.)`;
+  const splitBadge = document.getElementById("splitSummaryBadge");
+  if (splitBadge) splitBadge.textContent = `Train: ${trainCount} / Val: ${valCount}`;
+
   const selectEl = document.getElementById("sqlVideoSelect");
-  const prevVal = activeVideo ? activeVideo.id : 1;
+  const prevVal = activeVideo ? activeVideo.id : (SQL_VIDEOS[0] ? SQL_VIDEOS[0].id : 1);
   selectEl.innerHTML = SQL_VIDEOS.map(v => {
-    const splitTag = v.split_group === "train" ? "TRAIN 80%" : "VAL 20%";
-    const lineTag = v.has_custom_line ? " [✓ Своя линия сохранена]" : "";
+    const splitTag = v.split_group === "train" ? "TRAIN" : "VAL";
+    const polyPts = (() => { try { return JSON.parse(v.default_polygon || "[]"); } catch(e) { return []; } })();
+    const lineTag = v.has_custom_line ? " [Своя зона]" : (polyPts.length === 0 ? " [Без зоны]" : "");
     const cacheTag = v.is_downloaded ? " [На диске]" : "";
     return `<option value="${v.id}" ${v.id === prevVal ? "selected" : ""}>#${v.id} [${splitTag}] ${v.video_name}${lineTag}${cacheTag} — ${v.scene_description}</option>`;
   }).join("");
@@ -944,27 +1057,34 @@ function renderSqlCatalog() {
   const tbody = document.getElementById("sqlTableBody");
   tbody.innerHTML = SQL_VIDEOS.map(v => {
     const isAct = activeVideo && v.id === activeVideo.id;
-    const splitBadge = v.split_group === "train"
-      ? `<span class="tag-train">TRAIN 80%</span>`
-      : `<span class="tag-val">VAL 20%</span>`;
+    const splitBadgeHtml = v.split_group === "train"
+      ? `<span class="tag-train">TRAIN</span>`
+      : `<span class="tag-val">VAL</span>`;
     const prog = serverDownloadProgress[String(v.id)] || serverDownloadProgress[v.id];
-    const lineBadge = v.has_custom_line
-      ? `<span class="tag-saved">✓ Своя линия</span> `
-      : `<span style="color:var(--muted);font-size:0.71rem;">Заводская</span> `;
+    const polyPts = (() => { try { return JSON.parse(v.default_polygon || "[]"); } catch(e) { return []; } })();
+    let lineBadge = `<span style="color:var(--muted);font-size:0.71rem;">Заводская</span> `;
+    if (v.has_custom_line) {
+      lineBadge = `<span class="tag-saved">Своя зона</span> `;
+    } else if (polyPts.length === 0) {
+      lineBadge = `<span style="color:#94a3b8;font-size:0.71rem;">Без зоны</span> `;
+    }
 
     let cacheText = v.is_downloaded
       ? `<span style="color:#34d399;font-weight:600;">В кэше</span>`
-      : (v.direct_url.includes("raw.githubusercontent.com") ? "GitHub Raw" : "Через сервер");
+      : (String(v.direct_url || "").includes("vk.com") || String(v.direct_url || "").includes("vkvideo.ru") ? "VK Видео" : (String(v.direct_url || "").includes("yandex") || String(v.direct_url || "").includes("yadi.sk") ? "Яндекс Диск" : (String(v.direct_url || "").includes("youtube.com") || String(v.direct_url || "").includes("youtu.be") ? "YouTube" : (String(v.direct_url || "").includes("raw.githubusercontent.com") ? "GitHub Raw" : "Через сервер"))));
     if (prog && prog.state === "downloading") {
       cacheText = `<span style="color:#fbbf24;font-weight:600;">${prog.pct}% (${prog.mb_done} МБ)</span>`;
     }
     return `
       <tr class="clickable-row ${isAct ? 'active-row' : ''}" onclick="selectVideoById(${v.id})">
         <td>#${v.id}</td>
-        <td>${splitBadge}</td>
+        <td>${splitBadgeHtml}</td>
         <td><b>${v.video_name}</b></td>
         <td>${lineBadge}${cacheText}</td>
-        <td style="color:var(--muted); text-align: justify; text-justify: inter-word; hyphens: auto;">${v.scene_description}</td>
+        <td style="color:var(--muted);">${v.scene_description}</td>
+        <td style="text-align:center;">
+          <button class="btn-del-row" title="Удалить датасет из БД" onclick="event.stopPropagation(); deleteDatasetById(${v.id}, '${String(v.video_name).replace(/'/g, '')}')">✕</button>
+        </td>
       </tr>
     `;
   }).join("");
@@ -975,15 +1095,148 @@ function selectVideoById(videoId) {
   if (!found) return;
   activeVideo = found;
 
-  const polyNorm = JSON.parse(found.default_polygon || "[]");
-  currentPolygon = polyNorm.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height}));
+  let rawPoly = [];
+  try {rawPoly = JSON.parse(found.default_polygon || "[]");} catch(e){}
+  if (rawPoly.length > 0 && typeof rawPoly[0][0] === 'number') {
+    currentPolygons =  [ rawPoly.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height })) ];
+  } else if (rawPoly.length > 0) {
+    currentPolygons = rawPoly.map(poly => poly.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height})));
+  }else { currentPolygons = []; }
+  drawingPolygon = [];
   isDrawingPolygon = false;
   currentVisibleTracks = [];
 
-  const lineStateText = found.has_custom_line ? "✓ Загружена ваша сохраненная линия" : "Заводская линия";
+  const lineStateText = found.has_custom_line ? "Своя сохраненная зона" : (currentPolygons.length === 0 ? "Зона не задана" : "Заводская зона");
   document.getElementById("stCurrentVideo").textContent =
     `#${found.id} ${found.video_name} (${lineStateText})`;
-  renderSqlCatalog();
+  
+// ==================== ДОБАВЛЕНИЕ И УДАЛЕНИЕ СВОИХ ДАТАСЕТОВ (v6) ====================
+let addDatasetMode = "url";
+
+document.getElementById("btnToggleAddDataset").addEventListener("click", () => {
+  const panel = document.getElementById("addDatasetPanel");
+  panel.classList.toggle("open");
+});
+
+document.getElementById("tabAddByUrl").addEventListener("click", () => {
+  addDatasetMode = "url";
+  document.getElementById("tabAddByUrl").className = "btn-primary";
+  document.getElementById("tabAddByFile").className = "";
+  document.getElementById("addByUrlBox").style.display = "flex";
+  document.getElementById("addByFileBox").style.display = "none";
+});
+
+document.getElementById("tabAddByFile").addEventListener("click", () => {
+  addDatasetMode = "file";
+  document.getElementById("tabAddByFile").className = "btn-primary";
+  document.getElementById("tabAddByUrl").className = "";
+  document.getElementById("addByFileBox").style.display = "flex";
+  document.getElementById("addByUrlBox").style.display = "none";
+});
+
+document.getElementById("btnSubmitAddDataset").addEventListener("click", async () => {
+  const st = document.getElementById("addDsStatus");
+  const btn = document.getElementById("btnSubmitAddDataset");
+  const title = document.getElementById("newDsTitle").value.trim();
+  const split = document.getElementById("newDsSplit").value;
+
+  if (!backendConnected) {
+    st.style.color = "#f87171";
+    st.textContent = "Сначала запустите сервер (start.bat или python app_server.py)!";
+    return;
+  }
+
+  btn.disabled = true;
+  st.style.color = "#fbbf24";
+
+  try {
+    let resp;
+    if (addDatasetMode === "url") {
+      const url = document.getElementById("newDsUrl").value.trim();
+      if (!url) {
+        st.style.color = "#f87171";
+        st.textContent = "Вставьте ссылку на видео (.mp4 или GitHub).";
+        btn.disabled = false;
+        return;
+      }
+      st.textContent = "Скачивание видео, определение разрешения и запись в SQLite...";
+      resp = await fetch(`${API_BASE}/api/add_dataset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, title, split_group: split, download_now: true })
+      });
+    } else {
+      const fileInput = document.getElementById("newDsFile");
+      const file = fileInput.files[0];
+      if (!file) {
+        st.style.color = "#f87171";
+        st.textContent = "Выберите локальный файл .mp4 или .webm.";
+        btn.disabled = false;
+        return;
+      }
+      st.textContent = `Загрузка «${file.name}» на сервер и сохранение в SQLite...`;
+      const q = new URLSearchParams({ filename: file.name, title, split_group: split });
+      resp = await fetch(`${API_BASE}/api/upload_dataset?${q.toString()}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file
+      });
+    }
+
+    const res = await resp.json();
+    if (!resp.ok || !res.ok) {
+      throw new Error(res.error || "Ошибка сервера");
+    }
+
+    st.style.color = "#34d399";
+    st.textContent = `Готово! Видео #${res.video.id} (${res.video.video_name}, ${res.video.resolution}) добавлено в БД.`;
+    document.getElementById("newDsUrl").value = "";
+    document.getElementById("newDsTitle").value = "";
+    document.getElementById("newDsFile").value = "";
+
+    await pollPythonBackend();
+    selectVideoById(res.video.id);
+    setTimeout(() => {
+      document.getElementById("addDatasetPanel").classList.remove("open");
+    }, 1200);
+  } catch (err) {
+    st.style.color = "#f87171";
+    st.textContent = `Ошибка: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function deleteDatasetById(videoId, videoName) {
+  if (!backendConnected) {
+    alert("Удаление из SQLite доступно при запущенном сервере (start.bat / python app_server.py).");
+    return;
+  }
+  if (!confirm(`Удалить датасет #${videoId} (${videoName}) из базы данных SQLite?`)) {
+    return;
+  }
+  try {
+    const resp = await fetch(`${API_BASE}/api/delete_dataset`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ video_id: videoId, remove_file: false })
+    });
+    const res = await resp.json();
+    if (res.ok) {
+      const map = getSavedPolygonsMap();
+      delete map[String(videoId)];
+      try { localStorage.setItem(STORAGE_KEY_POLYGONS, JSON.stringify(map)); } catch(e) {}
+      await pollPythonBackend();
+      if (activeVideo && activeVideo.id === videoId && SQL_VIDEOS.length > 0) {
+        selectVideoById(SQL_VIDEOS[0].id);
+      }
+      document.getElementById("statusHintBar").textContent = res.message || "Датасет удалён из БД.";
+    }
+  } catch (e) {}
+}
+window.deleteDatasetById = deleteDatasetById;
+
+renderSqlCatalog();
 
   if (backendConnected) {
     fetch(`${API_BASE}/api/select_video`, {
@@ -1016,7 +1269,7 @@ function selectVideoById(videoId) {
     videoEl.removeAttribute("src");
     videoEl.load();
     document.getElementById("statusHintBar").textContent =
-      `Сервер Python скачивает оригинал «${found.video_name}» в папку datasets/raw_videos/ (никаких дубликатов!). Поток запустится автоматически по завершении загрузки...`;
+      `Загрузка «${found.video_name}» в папку datasets/raw_videos/. Поток запустится автоматически по завершении...`;
     return;
   }
 
@@ -1166,45 +1419,43 @@ async function renderLoop() {
       }
     }
 
-    if (currentPolygon.length > 0) {
-      ctx.save();
+    currentPolygons.forEach(poly => { //отрисовка ВСЕХ зон
+      if (poly.length < 3) return;
       ctx.beginPath();
-      ctx.moveTo(currentPolygon[0].x, currentPolygon[0].y);
-      for (let i = 1; i < currentPolygon.length; i++) {
-        ctx.lineTo(currentPolygon[i].x, currentPolygon[i].y);
-      }
+      ctx.moveTo(poly[0].x, poly[0].y);
+      for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i].x, poly[i].y);
+      ctx.closePath();
 
-      if (!isDrawingPolygon) {
-        ctx.closePath();
-        ctx.fillStyle = "rgba(239, 68, 68, 0.18)";
-        ctx.fill();
-      }
-
+      ctx.fillStyle = "rgba(239, 68, 68, 0.18)";
+      ctx.fill();
       ctx.strokeStyle = "#f59e0b";
       ctx.lineWidth = 3.5;
       ctx.stroke();
+    });
 
-      currentPolygon.forEach((pt, idx) => {
+    if (drawingPolygon && drawingPolygon.length > 0) { //ТЕКУЩЕЙ зоны
+      ctx.beginPath();
+      ctx.moveTo(drawingPolygon[0].x, drawingPolygon[0].y);
+      for (let i = 1; i < drawingPolygon.length; i++) ctx.lineTo(drawingPolygon[i].x, drawingPolygon[i].y);
+
+      if (!isDrawingPolygon) ctx.closePath();
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      drawingPolygon.forEach((pt, idx) => {
         ctx.fillStyle = "#38bdf8";
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = "#ffffff";
-        ctx.font = "bold 12px Segoe UI";
+        ctx.beginPath(); ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#ffffff"; ctx.font = "bold 12px Segoe UI";
         ctx.fillText(`V${idx + 1}`, pt.x + 8, pt.y - 8);
       });
 
       if (isDrawingPolygon && mousePos) {
         ctx.beginPath();
-        ctx.moveTo(currentPolygon[currentPolygon.length - 1].x, currentPolygon[currentPolygon.length - 1].y);
+        ctx.moveTo(drawingPolygon[drawingPolygon.length - 1].x, drawingPolygon[drawingPolygon.length - 1].y);
         ctx.lineTo(mousePos.x, mousePos.y);
-        ctx.strokeStyle = "#38bdf8";
-        ctx.setLineDash([6, 4]);
-        ctx.lineWidth = 2;
-        ctx.stroke();
-        ctx.setLineDash([]); 
+        ctx.strokeStyle = "#38bdf8"; ctx.setLineDash([6, 4]); ctx.lineWidth = 2; ctx.stroke(); ctx.setLineDash([]);
       }
-      ctx.restore();
     }
 
     currentVisibleTracks.forEach(p => {
@@ -1307,8 +1558,13 @@ async function pollPythonBackend() {
         if (updatedActive && !isDrawingPolygon) {
           activeVideo = updatedActive;
           if (updatedActive.default_polygon) {
-            const polyNorm = JSON.parse(updatedActive.default_polygon);
-            currentPolygon = polyNorm.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height}));
+            let polyNorm = [];
+            try { polyNorm = JSON.parse(updatedActive.default_polygon); } catch(e){}
+            if (polyNorm.length > 0 && typeof polyNorm[0][0] === 'number') {
+              currentPolygons = [ polyNorm.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height })) ];
+            } else {
+              currentPolygons = polyNorm.map(poly => poly.map( p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height })));
+            }
           }
         }
       }
@@ -1350,7 +1606,7 @@ document.getElementById("customVideoFile").addEventListener("change", (e) => {
   videoEl.load();
   videoEl.play();
   activeVideo = { id: 999, video_name: file.name, split_group: "custom", default_polygon: "[]", factory_polygon: "[]", has_custom_line: 0 };
-  currentPolygon = [];
+  currentPolygons = [];
   document.getElementById("stCurrentVideo").textContent = `${file.name} (Локальный файл)`;
   personTracker.reset();
 });
@@ -1370,28 +1626,20 @@ document.getElementById("btnDrawLine").addEventListener("click", () => {
     "РЕЖИМ РИСОВАНИЯ: Кликайте по видео, чтобы добавить вершины. Двойной клик или клик по первой точке завершит рисование.";
 });
 
+
+
 document.getElementById("btnResetLine").addEventListener("click", () => {
   if (!activeVideo) return;
-  const map = getSavedPolygonsMap();
-  delete map[String(activeVideo.id)];
-  localStorage.setItem(STORAGE_KEY_POLYGONS, JSON.stringify(map));
-
-  const factoryPoly = JSON.parse(activeVideo.factory_polygon || "[]");
-  activeVideo.default_polygon = JSON.stringify(factoryPoly);
-  activeVideo.has_custom_line = 0;
-
-  currentPolygon = factoryPoly.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height }));
+  let factoryPoly = [];
+  try { factoryPoly = JSON.parse(activeVideo.factory_polygon || "[]"); } catch(e){}
+  if (factoryPoly.length > 0 && typeof factoryPoly[0][0] === 'number') {
+    currentPolygons = [ factoryPoly.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.height })) ];
+  } else if (factoryPoly.length > 0) {
+    currentPolygons = factoryPoly.map(poly => poly.map(p => ({ x: p[0] * canvas.width, y: p[1] * canvas.heightn })));
+  } else { currentPolygons = []; }
+  drawingPolygon = [];
   isDrawingPolygon = false;
-
-  if (backendConnected) {
-    fetch(`${API_BASE}/api/reset_line`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ video_id: activeVideo.id })
-    }).catch(() => {});
-  }
-  renderSqlCatalog();
-  document.getElementById("statusHintBar").textContent = `Зона для видео #${activeVideo.id} сброшена к заводской.`;
+  saveAllPolygonsToBackend();
 });
 
 
@@ -1404,53 +1652,58 @@ canvas.addEventListener("click", (e) => {
   if (!isDrawingPolygon) return;
   const pt = getCanvasPoint(e);
   
-  if (currentPolygon.length >= 3) {
-    const firstPt = currentPolygon[0];
-    const dist = Math.hypot(pt.x - firstPt.x, pt.y - firstPt.y);
-    if (dist < 15) {
-      finishDrawingPolygon();
-      return;
-    }
+  if (drawingPolygon.length >= 3) {
+    const dist = Math.hypot(pt.x - drawingPolygon[0].x, pt.y - drawingPolygon[0].y);
+    if (dist <15) { finishDrawingPolygon(); return; }
   }
-  currentPolygon.push(pt);
-  document.getElementById("statusHintBar").textContent = `Точка V${currentPolygon.length} добавлена, кликните по первой точке или сделайте двойной клик для завершения.`;
+  drawingPolygon.push(pt);
+  document.getElementById("statusHintBar").textContent = `Точка V${drawingPolygon.length} добавлена, кликните по первой точке или сделайте двойной клик для завершения.`;
 
 });
 
 canvas.addEventListener("dblclick", (e) => {
-  if (isDrawingPolygon && currentPolygon.length >= 3) {
+  if (isDrawingPolygon && drawingPolygon.length >= 3) {
     finishDrawingPolygon();
   }
 });
 
-function finishDrawingPolygon() {
-  isDrawingPolygon = false;
-  mousePos = null;
-  const normPoints = currentPolygon.map(p => [
-    +(p.x / canvas.width).toFixed(4),
-    +(p.y / canvas.height).toFixed(4)
-  ]);
+function saveAllPolygonsToBackend() {
+  const normPolygons = currentPolygons.map(poly =>
+    poly.map(p => [ +(p.x / canvas.width).toFixed(4), +(p.y / canvas.height).toFixed(4)])
+  );
 
   const map = getSavedPolygonsMap();
-  map[String(activeVideo.id)] = { points: normPoints, update_at: Date.now() };
+  map[String(activeVideo.id)] = { points: normPolygons, update_at: Date.now() };
   localStorage.setItem(STORAGE_KEY_POLYGONS, JSON.stringify(map));
-
-  activeVideo.default_polygon = JSON.stringify(normPoints);
-  activeVideo.has_custom_line = 1;
-
+  activeVideo.default_polygon = JSON.stringify(normPolygons);
+  activeVideo.has_custom_line = currentPolygons.length > 0 ? 1 : 0;
   if (backendConnected) {
     fetch(`${API_BASE}/api/set_line`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ video_id: parseInt(activeVideo.id, 10), polygon_norm: normPoints })
+      body: JSON.stringify({ video_id: parseInt(activeVideo.id, 10), polygon_norm: normPolygons })
     }).catch(() => {});
   }
-
-  document.getElementById("lastSqlBox").textContent = `UPDATE video_datasets SET default_polygon = '${JSON.stringify(normPoints)}', has_custom_line = 1 WHERE id = ${activeVideo.id};`;
+  document.getElementById("lastSqlBox").textContent = `UPDATE video_datasets SET default_polygon = '${JSON.stringify(normPolygons)}', has_custom_line = ${currentPolygons.length > 0 ? 1 : 0} WHERE id = ${activeVideo.id};`;
   renderSqlCatalog();
-  
+  document.getElementById("statusHintBar").textContent = `Сохранено зон: ${currentPolygons.length}`;
+  document.getElementById("lineSavedBadge").textContent = `Зон сохранено: ${currentPolygons.length}`;
+}
+
+function finishDrawingPolygon() {
+  isDrawingPolygon = false;
+  mousePos = null;
+
+  //на добавление еще зон
+  if (drawingPolygon.length >= 3) {
+    currentPolygons.push([...drawingPolygon]);
+    drawingPolygon = [];
+    saveAllPolygonsToBackend();
+    document.getElementById("lineSavedBadge").textContent = `Зона сохранена (${currentPolygons.length} вершин)`;
+  }
+  renderSqlCatalog();
   document.getElementById("statusHintBar").textContent = "Зона сохранена.";
-  document.getElementById("lineSavedBadge").textContent = `Зона сохранена (${currentPolygon.length} вершин)`;
+  
 }
  
 
@@ -1533,6 +1786,13 @@ document.getElementById("btnClearEvents").addEventListener("click", () => {
   if (backendConnected) {
     fetch(`${API_BASE}/api/clear_events`, { method: "POST" }).catch(() => {});
   }
+});
+
+//кнопка удаления прошлой зоны
+document.getElementById("btnDelLastZone").addEventListener("click", () => {
+  if (currentPolygons.length === 0) { alert("Нет зон для удаления"); return; }
+  currentPolygons.pop();
+  saveAllPolygonsToBackend();
 });
 
 renderSqlCatalog();

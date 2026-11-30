@@ -37,6 +37,7 @@ from socketserver import ThreadingMixIn
 from urllib.parse import urlparse, parse_qs
 
 from yolo_person_line_detector import StablePersonTracker, download_and_prepare_80_20_dataset, train_yolo_person_80_20
+from add_dataset import register_dataset_from_url, register_dataset_from_local_file, delete_dataset, download_video_file
 
 import socket
 DB_PATH = "nvidia_person_datasets_80_20.db"
@@ -66,75 +67,76 @@ def _get_all_local_ips():
     return ips
 
 # 10 АБСОЛЮТНО УНИКАЛЬНЫХ (UNIQUE direct_url), проверенных полноростовых видео с камер наблюдения (8 Train = 80% / 2 Val = 20%)
+# бля в пизду короче прямоугольники посреди экрана, не будет их, колхозные слишком
 CLEAN_V4_VIDEOS = [
     ("worker-zone-detection.mp4", "Intel IoT / Industrial Zone CCTV", "train", 80,
      "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/worker-zone-detection.mp4",
      "datasets/raw_videos/worker-zone-detection.mp4", "1280x720", 30, 395, 395,
-     "[[0.18, 0.62], [0.84, 0.62], [0.84, 0.95], [0.18, 0.95]]", #default_polygon
-     "[[0.18, 0.62], [0.84, 0.62], [0.84, 0.95], [0.18, 0.95]]", #factory_polygon
+     "[]", #default_polygon
+     "[]", #factory_polygon
      "Камера №1 (Цех/Зона): рабочий в полный рост заходит в контролируемую зону и выходит обратно", 0),
 
     ("people-detection.mp4", "Intel IoT / Overhead Passage CCTV", "train", 80,
      "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/people-detection.mp4",
      "datasets/raw_videos/people-detection.mp4", "1280x720", 30, 520, 1140,
-     "[[0.15, 0.58], [0.85, 0.58], [0.85, 0.95], [0.15, 0.95]]",
-     "[[0.15, 0.58], [0.85, 0.58], [0.85, 0.95], [0.15, 0.95]]",
+     "[]",
+     "[]",
      "Камера №2 (Верхний ракурс): несколько человек в полный рост проходят через контрольный створ", 0),
 
     ("one-by-one-person-detection.mp4", "Intel IoT / Checkpoint CCTV", "train", 80,
      "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/one-by-one-person-detection.mp4",
      "datasets/raw_videos/one-by-one-person-detection.mp4", "1280x720", 30, 480, 610,
-     "[[0.18, 0.64], [0.82, 0.64], [0.82, 0.95], [0.18, 0.95]]",
-     "[[0.18, 0.64], [0.82, 0.64], [0.82, 0.95], [0.18, 0.95]]",
+     "[]",
+     "[]",
      "Камера №3 (Проходная): люди по одному в полный рост пересекают границу контролируемого коридора", 0),
 
     ("store-aisle-detection.mp4", "Intel IoT / Corridor Aisle CCTV", "train", 80,
      "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/store-aisle-detection.mp4",
      "datasets/raw_videos/store-aisle-detection.mp4", "1280x720", 30, 460, 890,
-     "[[0.20, 0.62], [0.80, 0.62], [0.80, 0.95], [0.20, 0.95]]",
-     "[[0.20, 0.62], [0.80, 0.62], [0.80, 0.95], [0.20, 0.95]]",
+     "[]",
+     "[]",
      "Камера №4 (Длинный проход): люди в полный рост идут вдоль стеллажей и пересекают черту", 0),
 
     ("pedestrians_summer_street.mp4", "YOLO26 Vision Studio / Street CCTV", "train", 80,
      "https://raw.githubusercontent.com/aparsoft/yolo-streamlit-detection-tracking/master/videos/pedestrians_summer_street.mp4",
      "datasets/raw_videos/pedestrians_summer_street.mp4", "1280x720", 30, 600, 1450,
-     "[[0.14, 0.60], [0.86, 0.60], [0.86, 0.95], [0.14, 0.95]]",
-     "[[0.14, 0.60], [0.86, 0.60], [0.86, 0.95], [0.14, 0.95]]",
+     "[]",
+     "[]",
      "Камера №5 (Уличный переход): плотный встречный поток пешеходов в полный рост", 0),
 
     ("people-walking.mp4", "Roboflow Supervision / High-Angle Zone", "train", 80,
      "https://media.roboflow.com/supervision/video-examples/people-walking.mp4",
      "datasets/raw_videos/people-walking.mp4", "1920x1080", 30, 340, 1680,
-     "[[0.12, 0.55], [0.88, 0.55], [0.88, 0.95], [0.12, 0.95]]",
-     "[[0.12, 0.55], [0.88, 0.55], [0.88, 0.95], [0.12, 0.95]]",
+     "[]",
+     "[]",
      "Камера №6 (Высотный обзор сверху): поток людей в полный рост идет через широкую площадку", 0),
 
     ("market-square.mp4", "Roboflow Supervision / Perimeter Square", "train", 80,
      "https://media.roboflow.com/supervision/video-examples/market-square.mp4",
      "datasets/raw_videos/market-square.mp4", "1920x1080", 30, 400, 1540,
-     "[[0.15, 0.60], [0.85, 0.60], [0.85, 0.95], [0.15, 0.95]]",
-     "[[0.15, 0.60], [0.85, 0.60], [0.85, 0.95], [0.15, 0.95]]",
+     "[]",
+     "[]",
      "Камера №7 (Периметр площади): люди в полный рост входят и выходят из контролируемого сектора", 0),
 
     ("grocery-store.mp4", "Roboflow Supervision / Indoor Hall Zone", "train", 80,
      "https://media.roboflow.com/supervision/video-examples/grocery-store.mp4",
      "datasets/raw_videos/grocery-store.mp4", "1920x1080", 30, 420, 1120,
-     "[[0.16, 0.64], [0.84, 0.64], [0.84, 0.95], [0.16, 0.95]]",
-     "[[0.16, 0.64], [0.84, 0.64], [0.84, 0.95], [0.16, 0.95]]",
+     "[]",
+     "[]",
      "Камера №8 (Внутренний зал): перемещение людей в полный рост через границу рабочей зоны", 0),
 
     ("person-bicycle-car-detection.mp4", "Intel IoT / Outdoor Gate CCTV (Val)", "val", 20,
      "https://raw.githubusercontent.com/intel-iot-devkit/sample-videos/master/person-bicycle-car-detection.mp4",
      "datasets/raw_videos/person-bicycle-car-detection.mp4", "1280x720", 30, 440, 620,
-     "[[0.15, 0.64], [0.85, 0.64], [0.85, 0.95], [0.15, 0.95]]",
-     "[[0.15, 0.64], [0.85, 0.64], [0.85, 0.95], [0.15, 0.95]]",
+     "[]",
+     "[]",
      "Камера №9 (Проверка 20% Val — Въездные ворота): проход человека в полный рост мимо транспорта", 0),
 
     ("subway.mp4", "Roboflow Supervision / Transit Corridor (Val)", "val", 20,
      "https://media.roboflow.com/supervision/video-examples/subway.mp4",
      "datasets/raw_videos/subway.mp4", "1920x1080", 30, 380, 980,
-     "[[0.16, 0.62], [0.84, 0.62], [0.84, 0.95], [0.16, 0.95]]",
-     "[[0.16, 0.62], [0.84, 0.62], [0.84, 0.95], [0.16, 0.95]]",
+     "[]",
+     "[]",
      "Камера №10 (Проверка 20% Val — Вестибюль и турникеты): пересечение людьми рубежа контроля", 0),
 ]
 
@@ -165,7 +167,7 @@ def _ensure_clean_v4_database():
             old_rows = [dict(r) for r in cur.fetchall()]
             conn.close()
 
-            if "has_custom_line" in cols and "factory_polygon" in cols and len(old_rows) == 10:
+            if "has_custom_line" in cols and "factory_polygon" in cols and len(old_rows) > 0:
                 return
 
             for r in old_rows:
@@ -303,7 +305,6 @@ class RealYoloVideoEngine:
         self.last_saved_clip = ""
 
         _ensure_clean_v4_database()
-        self._purge_duplicate_cached_videos()
         self._sync_downloaded_flags_in_sqlite()
         self._load_video_from_sqlite(self.active_video_id)
 
@@ -312,40 +313,6 @@ class RealYoloVideoEngine:
             if video_id not in self.video_locks:
                 self.video_locks[video_id] = threading.Lock()
             return self.video_locks[video_id]
-
-    def _purge_duplicate_cached_videos(self):
-        raw_dir = os.path.join("datasets", "raw_videos")
-        if not os.path.exists(raw_dir) or not os.path.exists(DB_PATH):
-            return
-
-        conn = get_db_conn()
-        cur = conn.cursor()
-        cur.execute("SELECT id, video_name, local_video_path FROM video_datasets ORDER BY id ASC")
-        valid_rows = cur.fetchall()
-        conn.close()
-
-        valid_names = {r["video_name"] for r in valid_rows}
-        for fname in os.listdir(raw_dir):
-            fpath = os.path.join(raw_dir, fname)
-            if os.path.isfile(fpath) and fname not in valid_names:
-                try:
-                    os.remove(fpath)
-                except OSError:
-                    pass
-
-        seen_sizes = {}
-        for r in valid_rows:
-            lpath = r["local_video_path"]
-            if os.path.exists(lpath) and os.path.isfile(lpath):
-                sz = os.path.getsize(lpath)
-                if sz in seen_sizes or sz < 25000:
-                    try:
-                        os.remove(lpath)
-                        print(f"[ОЧИСТКА КЭША] Удален старый дубликат файла {lpath}, будет скачан оригинал.")
-                    except OSError:
-                        pass
-                else:
-                    seen_sizes[sz] = lpath
 
     def _sync_downloaded_flags_in_sqlite(self):
         if not os.path.exists(DB_PATH):
@@ -356,7 +323,7 @@ class RealYoloVideoEngine:
         for r in cur.fetchall():
             vid = r["id"]
             lpath = r["local_video_path"]
-            exists = 1 if (os.path.exists(lpath) and os.path.getsize(lpath) > 25000) else 0
+            exists = 1 if (os.path.exists(lpath) and os.path.getsize(lpath) > 1024) else 0
             cur.execute("UPDATE video_datasets SET is_downloaded = ? WHERE id = ?", (exists, vid))
             if exists:
                 sz_mb = round(os.path.getsize(lpath) / (1024 * 1024), 2)
@@ -367,6 +334,8 @@ class RealYoloVideoEngine:
         conn.close()
 
     def _load_video_from_sqlite(self, video_id):
+        if video_id in self.download_progress and self.download_progress[video_id].get("state") == "error":
+            self.download_progress[video_id] = {"state": "idle", "pct": 0, "mb_done": 0.0, "mb_total": 0.0}
         if not os.path.exists(DB_PATH):
             return
         conn = get_db_conn()
@@ -382,8 +351,10 @@ class RealYoloVideoEngine:
                 self.restart_video = True
 
             lpath = row["local_video_path"]
-            if not (os.path.exists(lpath) and os.path.getsize(lpath) > 25000):
-                threading.Thread(target=self.download_single_video, args=(row["id"],), daemon=True).start()
+            durl = str(row["direct_url"] or "")
+            if not (os.path.exists(lpath) and os.path.getsize(lpath) > 1024):
+                if not durl.startswith("local://"):
+                    threading.Thread(target=self.download_single_video, args=(row["id"],), daemon=True).start()
 
     def download_single_video(self, video_id):
         vlock = self._get_video_lock(video_id)
@@ -397,45 +368,38 @@ class RealYoloVideoEngine:
                 return False, "Видео не найдено в SQLite"
 
             local_path = row["local_video_path"]
-            if os.path.exists(local_path) and os.path.getsize(local_path) > 25000:
+            if os.path.exists(local_path) and os.path.getsize(local_path) > 1024:
                 sz_mb = round(os.path.getsize(local_path) / (1024 * 1024), 2)
                 self.download_progress[video_id] = {"state": "ready", "pct": 100, "mb_done": sz_mb, "mb_total": sz_mb}
                 return True, local_path
 
             os.makedirs(os.path.dirname(local_path), exist_ok=True)
             vname = row["video_name"]
-            url = row["direct_url"]
-            tmp_part = local_path + ".part"
+            url = str(row["direct_url"] or "")
+            if url.startswith("local://"):
+                self.download_progress[video_id] = {"state": "error", "pct": 0, "mb_done": 0.0, "mb_total": 0.0}
+                self.worker_status = f"Локальный файл '{local_path}' не найден на диске."
+                return False, "Локальный файл не найден"
 
             try:
                 self.download_progress[video_id] = {"state": "downloading", "pct": 1, "mb_done": 0.0, "mb_total": 0.0}
-                self.worker_status = f"Скачивание оригинала видео #{video_id} '{vname}'..."
-                req = urllib.request.Request(url, headers={
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                    "Accept": "*/*"
-                })
-                with urllib.request.urlopen(req, timeout=60) as resp, open(tmp_part, "wb") as out_f:
-                    total_bytes = int(resp.headers.get("Content-Length", 0) or 0)
-                    total_mb = round(total_bytes / (1024 * 1024), 2) if total_bytes > 0 else 10.0
-                    downloaded = 0
-                    while True:
-                        chunk = resp.read(65536)
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                        downloaded += len(chunk)
-                        mb_done = round(downloaded / (1024 * 1024), 2)
-                        pct = min(99, int((downloaded * 100) / max(1, total_bytes))) if total_bytes > 0 else min(95, int(mb_done * 10))
-                        self.download_progress[video_id] = {
-                            "state": "downloading",
-                            "pct": pct,
-                            "mb_done": mb_done,
-                            "mb_total": total_mb
-                        }
-                        self.worker_status = f"Загрузка '{vname}': {mb_done:.1f} / {total_mb:.1f} МБ ({pct}%)"
+                self.worker_status = f"Скачивание видео #{video_id} '{vname}'..."
 
-                if os.path.exists(tmp_part) and os.path.getsize(tmp_part) > 25000:
-                    shutil.move(tmp_part, local_path)
+                def _prog(downloaded, total_bytes):
+                    mb_done = round(downloaded / (1024 * 1024), 2)
+                    total_mb = round(total_bytes / (1024 * 1024), 2) if total_bytes > 0 else max(mb_done, 5.0)
+                    pct = min(99, int((downloaded * 100) / max(1, total_bytes))) if total_bytes > 0 else min(95, int(mb_done * 10))
+                    self.download_progress[video_id] = {
+                        "state": "downloading",
+                        "pct": pct,
+                        "mb_done": mb_done,
+                        "mb_total": total_mb
+                    }
+                    self.worker_status = f"Загрузка '{vname}': {mb_done:.1f} / {total_mb:.1f} МБ ({pct}%)"
+
+                download_video_file(url, local_path, progress_cb=_prog)
+
+                if os.path.exists(local_path) and os.path.getsize(local_path) > 1024:
                     final_mb = round(os.path.getsize(local_path) / (1024 * 1024), 2)
                     self.download_progress[video_id] = {"state": "ready", "pct": 100, "mb_done": final_mb, "mb_total": final_mb}
                     conn2 = get_db_conn()
@@ -446,11 +410,6 @@ class RealYoloVideoEngine:
                     self.restart_video = True
                     return True, local_path
             except Exception as e:
-                if os.path.exists(tmp_part):
-                    try:
-                        os.remove(tmp_part)
-                    except OSError:
-                        pass
                 self.download_progress[video_id] = {"state": "error", "pct": 0, "mb_done": 0.0, "mb_total": 0.0}
                 self.worker_status = f"Ошибка загрузки '{vname}': {e}"
                 return False, str(e)
@@ -493,7 +452,7 @@ class RealYoloVideoEngine:
         threading.Thread(target=_train_job, daemon=True).start()
 
     def update_polygon(self, polygon_list, video_id=None):
-        if not isinstance(polygon_list, list) or len(polygon_list) < 3:
+        if not isinstance(polygon_list, list) or (len(polygon_list) > 0 and len(polygon_list) < 3):
             return
         with self.lock:
             target_vid = int(video_id) if video_id is not None else self.active_video_id
@@ -582,7 +541,11 @@ class RealYoloVideoEngine:
                 local_path = vrow["local_video_path"]
                 vname = vrow["video_name"]
 
-                if not os.path.exists(local_path) or os.path.getsize(local_path) < 25000:
+                if not os.path.exists(local_path) or os.path.getsize(local_path) < 1024:
+                    prog = self.download_progress.get(vrow["id"], {})
+                    if prog.get("state") == "error":
+                        time.sleep(2.0)
+                        continue
                     ok, _ = self.download_single_video(vrow["id"])
                     if not ok:
                         time.sleep(2.0)
@@ -626,7 +589,11 @@ class RealYoloVideoEngine:
                         poly_norm = self.polygon_norm
 
                     import numpy as np_local
-                    polygon_px = np_local.array([(int(x * w), int(y * h)) for x, y in poly_norm], np_local.int32) if len(poly_norm) >= 3 else np_local.empty((0, 2), np_local.int32)
+                    polygon_px = []
+                    if poly_norm:
+                        for poly in poly_norm:
+                            if len(poly) >= 3:
+                                polygon_px.append(np.array([(int(x*w), int(y*h)) for x, y in poly], np.int32))
 
                     raw_dets = []
                     if yolo_model is not None:
@@ -655,11 +622,14 @@ class RealYoloVideoEngine:
                         conn.commit()
                         conn.close()
 
-                    if len(polygon_px) >= 3:
-                        cv2.polylines(frame, [polygon_px], isClosed=True, color=(0, 190, 255), thickness=3)
-                        overlay = frame.copy()
-                        cv2.fillPoly(overlay, [polygon_px], (0, 0, 255))
-                        cv2.addWeighted(overlay, 0.2, frame, 0.8, 0, frame)
+                    if len(polygon_px) >= 0:
+                        for poly_px in polygon_px:
+                            cv2.polylines(frame, [polygon_px], isClosed=True, color=(0, 190, 255), thickness=3)
+                            overlay = frame.copy()
+                            cv2.fillPoly(overlay, [polygon_px], (0, 0, 255))
+                            cv2.addWeighted(overlay, 0.2, frame, 0.8, 0, frame)
+                        
+                        
 
                     for tr in visible_tracks:
                         is_in_zone = tr["crossed"]
@@ -757,7 +727,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             with ENGINE.lock:
                 dl_prog = dict(ENGINE.download_progress)
                 state = {
-                    "version": "v4",
+                    "version": "v7",
                     "server_online": True,
                     "db_connected": os.path.exists(DB_PATH),
                     "db_path": os.path.abspath(DB_PATH),
@@ -794,7 +764,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return
 
             vpath = row["local_video_path"]
-            if not (os.path.exists(vpath) and os.path.getsize(vpath) > 25000):
+            if not (os.path.exists(vpath) and os.path.getsize(vpath) > 1024):
                 ok, _ = ENGINE.download_single_video(vid)
                 if not ok or not os.path.exists(vpath):
                     self.send_error(502, "Failed to download video from upstream")
@@ -864,7 +834,33 @@ class RequestHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        qs = parse_qs(parsed.query)
         length = int(self.headers.get("Content-Length", 0))
+
+        # Загрузка локального видеофайла (.mp4/.webm) напрямую из веб-интерфейса
+        if path == "/api/upload_dataset":
+            if length <= 0:
+                self._send_json({"ok": False, "error": "Пустой файл."}, status=400)
+                return
+            try:
+                file_bytes = self.rfile.read(length)
+                fname = qs.get("filename", ["custom_video.mp4"])[0]
+                title = qs.get("title", [""])[0]
+                split_group = qs.get("split_group", ["train"])[0]
+                row = register_dataset_from_local_file(
+                    file_bytes=file_bytes,
+                    filename=fname,
+                    title=title,
+                    split_group=split_group,
+                    db_path=DB_PATH
+                )
+                ENGINE._sync_downloaded_flags_in_sqlite()
+                ENGINE._load_video_from_sqlite(row["id"])
+                self._send_json({"ok": True, "video": row})
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
         raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
         try:
             payload = json.loads(raw_body)
@@ -936,6 +932,50 @@ class RequestHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, "message": f"Запущено дообучение YOLO 80/20 ({epochs} эпох)"})
             return
 
+        if path == "/api/add_dataset":
+            url = str(payload.get("url", "")).strip()
+            title = str(payload.get("title", "")).strip()
+            split_group = str(payload.get("split_group", "train")).strip().lower()
+            download_now = bool(payload.get("download_now", True))
+            if not url:
+                self._send_json({"ok": False, "error": "Укажите ссылку на видео (GitHub или прямой .mp4 URL)."}, status=400)
+                return
+            try:
+                ENGINE.worker_status = f"Добавление и загрузка нового датасета: {url}..."
+                row = register_dataset_from_url(
+                    url=url,
+                    title=title,
+                    split_group=split_group,
+                    db_path=DB_PATH,
+                    download_now=download_now
+                )
+                ENGINE._sync_downloaded_flags_in_sqlite()
+                ENGINE._load_video_from_sqlite(row["id"])
+                ENGINE.worker_status = f"Датасет #{row['id']} '{row['video_name']}' ({row['resolution']}) успешно добавлен!"
+                self._send_json({"ok": True, "video": row})
+            except Exception as e:
+                ENGINE.worker_status = f"Ошибка добавления датасета: {e}"
+                self._send_json({"ok": False, "error": str(e)}, status=400)
+            return
+
+        if path == "/api/delete_dataset":
+            vid = payload.get("video_id")
+            remove_file = bool(payload.get("remove_file", False))
+            if vid is None:
+                self._send_json({"ok": False, "error": "Не указан video_id"}, status=400)
+                return
+            ok, msg = delete_dataset(int(vid), db_path=DB_PATH, remove_file=remove_file)
+            if ok and ENGINE.active_video_id == int(vid):
+                conn = get_db_conn()
+                cur = conn.cursor()
+                cur.execute("SELECT id FROM video_datasets ORDER BY id ASC LIMIT 1")
+                first = cur.fetchone()
+                conn.close()
+                if first:
+                    ENGINE._load_video_from_sqlite(first["id"])
+            self._send_json({"ok": ok, "message": msg})
+            return
+
         if path == "/api/clear_events":
             conn = get_db_conn()
             conn.execute("DELETE FROM line_crossing_events")
@@ -995,7 +1035,7 @@ def main():
 
     net_ips = _get_all_local_ips()
     print("=" * 90)
-    print("ЗАПУСК СЕРВЕРА ВИДЕОАНАЛИТИКИ YOLO (person) + SQLite v4 (ДОСТУП ПО СЕТИ ВКЛЮЧЕН)")
+    print("ЗАПУСК СЕРВЕРА ВИДЕОАНАЛИТИКИ YOLO (person) + SQLite v7 (VK / Я.ДИСК / YOUTUBE / GITHUB)")
     print(f"Локальная БД SQLite          : {os.path.abspath(DB_PATH)}")
     print(f"На этом компьютере (локально): http://127.0.0.1:{chosen_port}")
     if net_ips:

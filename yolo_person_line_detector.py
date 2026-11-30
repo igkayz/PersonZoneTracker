@@ -49,17 +49,33 @@ def get_db_connection(db_path=DB_NAME):
 
 class StablePersonTracker:
     """
-    Устойчивый трекер людей с памятью Re-ID (до 8 секунд), инерционным удержанием рамки (coasting)
-    и экспоненциальным сглаживанием координат (EMA), чтобы человек не терялся и не получал новый ID.
-    Также отслеживает вход в зону ([В ЗОНЕ — ПЕРЕСЕК]) и выход из зоны (снятие пометки -> [ВНЕ ЗОНЫ]).
+    Усовершенствованный трекер людей v6:
+    - Глобальное оптимальное сопоставление пар (исключает перепутывание ID при пересечении траекторий).
+    - Масштабно-инвариантная метрика (IoU + нормированная дистанция к росту человека + схожесть пропорций).
+    - Память Re-ID до 8 секунд, инерционное удержание рамки (coasting) и EMA-сглаживание.
+    - Гистерезис входа/выхода из полигональной зоны (защита от дребезга событий на границе).
+    - Безопасная работа при пустой/незаданной зоне (< 3 вершин).
+
+    v7.1:
+    - Зон теперь может быть несколько;
+    - Хз не придумала еще чета пока 
     """
-    def __init__(self, reid_ttl_sec=8.0, coast_frames=14, max_match_dist=260.0, ema_alpha=0.45):
+
+    def __init__(
+        self,
+        reid_ttl_sec=8.0,
+        coast_frames=14,
+        max_match_dist=260.0,
+        ema_alpha=0.40,
+        zone_confirm_frames=2,
+    ):
         self.reid_ttl_sec = reid_ttl_sec
         self.coast_frames = coast_frames
         self.max_match_dist = max_match_dist
         self.ema_alpha = ema_alpha
+        self.zone_confirm_frames = max(1, int(zone_confirm_frames))
         self.next_id = 1
-        self.tracks = {}  # id -> dict
+        self.tracks = {}
 
     @staticmethod
     def _iou(b1, b2):
@@ -68,12 +84,11 @@ class StablePersonTracker:
         xB = min(b1[2], b2[2])
         yB = min(b1[3], b2[3])
         inter = max(0.0, xB - xA) * max(0.0, yB - yA)
-        if inter <= 0:
+        if inter <= 0.0:
             return 0.0
         area1 = max(1.0, (b1[2] - b1[0]) * (b1[3] - b1[1]))
         area2 = max(1.0, (b2[2] - b2[0]) * (b2[3] - b2[1]))
         return inter / (area1 + area2 - inter)
-
 
     @staticmethod
     def _is_point_in_polygon(polygon_coords, point):
@@ -81,7 +96,6 @@ class StablePersonTracker:
             return False
         if cv2 is not None:
             return cv2.pointPolygonTest(polygon_coords, (float(point[0]), float(point[1])), False) >= 0
-        # Pure-Python ray-casting fallback if cv2 is unavailable
         x, y = float(point[0]), float(point[1])
         inside = False
         n = len(polygon_coords)
@@ -96,99 +110,116 @@ class StablePersonTracker:
 
     def update(self, raw_detections, polygon_coords, zone_side=1):
         """
-        raw_detections: список кортежей (x1, y1, x2, y2, conf_pct)
-        line_coords: (lx1, ly1, lx2, ly2) в пикселях
-        zone_side: 1 или -1 (какая сторона линии считается опасной/контролируемой зоной)
-        Возвращает: (active_tracks_list, new_events_list)
+        polygon_coords: np.ndarray формы (N, 2) или None / пустой массив
+        Возвращает: (visible_tracks, new_events)
         """
         now = time.time()
-        matched_track_ids = set()
         new_events = []
+        has_zone = polygon_coords is not None and len(polygon_coords) >= 0
 
-        # Сортируем детекции по убыванию уверенности
-        sorted_dets = sorted(raw_detections, key=lambda d: d[4], reverse=True)
-
-        for (dx1, dy1, dx2, dy2, conf_pct) in sorted_dets:
+        # 1. Глобальный расчет матрицы оценок для всех пар (детекция, активный трек)
+        candidate_pairs = []
+        for det_idx, (dx1, dy1, dx2, dy2, conf_pct) in enumerate(raw_detections):
             dcx = (dx1 + dx2) * 0.5
             dcy = (dy1 + dy2) * 0.5
-            dh = max(10.0, dy2 - dy1)
-
-            best_tid = None
-            best_score = -9999.0
+            dw = max(8.0, dx2 - dx1)
+            dh = max(12.0, dy2 - dy1)
 
             for tid, tr in self.tracks.items():
-                if tid in matched_track_ids:
-                    continue
                 if (now - tr["last_seen_time"]) > self.reid_ttl_sec:
                     continue
 
-                # Предсказанное положение трека с учетом скорости
-                pred_x1 = tr["x1"] + tr["vx"]
-                pred_y1 = tr["y1"] + tr["vy"]
-                pred_x2 = tr["x2"] + tr["vx"]
-                pred_y2 = tr["y2"] + tr["vy"]
+                # Предсказанное положение с учетом сглаженной скорости
+                coast_scale = min(4, tr["missed_frames"] + 1)
+                pred_x1 = tr["x1"] + tr["vx"] * coast_scale * 0.5
+                pred_y1 = tr["y1"] + tr["vy"] * coast_scale * 0.5
+                pred_x2 = tr["x2"] + tr["vx"] * coast_scale * 0.5
+                pred_y2 = tr["y2"] + tr["vy"] * coast_scale * 0.5
+
                 pcx = (pred_x1 + pred_x2) * 0.5
                 pcy = (pred_y1 + pred_y2) * 0.5
-                ph = max(10.0, pred_y2 - pred_y1)
+                pw = max(8.0, pred_x2 - pred_x1)
+                ph = max(12.0, pred_y2 - pred_y1)
 
                 dist = math.hypot(dcx - pcx, dcy - pcy)
+                norm_dist = dist / max(ph, 45.0)
                 iou_val = self._iou((dx1, dy1, dx2, dy2), (pred_x1, pred_y1, pred_x2, pred_y2))
-                size_ratio = min(dh, ph) / max(dh, ph)
+                h_sim = min(dh, ph) / max(dh, ph)
+                w_sim = min(dw, pw) / max(dw, pw)
 
                 if dist > self.max_match_dist and iou_val < 0.08:
                     continue
-
-                # Комбинированная метрика близости (IoU + расстояние + схожесть роста человека)
-                score = (iou_val * 220.0) - dist + (size_ratio * 45.0)
-                if score > best_score:
-                    best_score = score
-                    best_tid = tid
-
-            if best_tid is None:
-                # Создаем нового человека только если уверенность достаточно высокая (защита от ложных бликов)
-                if conf_pct < 38.0:
+                if norm_dist > 2.8 and iou_val < 0.05:
                     continue
-                
-                best_tid = self.next_id
-                self.next_id += 1
-                foot_x = int((dx1 + dx2) * 0.5)
-                foot_y = int(dy2)
-                init_in_zone = self._is_point_in_polygon(polygon_coords, (foot_x, foot_y))
-                
-                self.tracks[best_tid] = {
-                    "id": best_tid,
-                    "x1": float(dx1), "y1": float(dy1), "x2": float(dx2), "y2": float(dy2),
-                    "vx": 0.0, "vy": 0.0,
-                    "conf": conf_pct,
-                    "missed_frames": 0,
-                    "last_seen_time": now,
-                    "in_zone": init_in_zone,
-                    "prev_in_zone": init_in_zone,
-                    "history": [(foot_x, foot_y)]
-                }
-                matched_track_ids.add(best_tid)
-            else:
-                tr = self.tracks[best_tid]
-                a = self.ema_alpha
-                old_cx = (tr["x1"] + tr["x2"]) * 0.5
-                old_cy = (tr["y1"] + tr["y2"]) * 0.5
 
-                # Сглаживание рамки EMA
-                tr["x1"] = (1.0 - a) * tr["x1"] + a * float(dx1)
-                tr["y1"] = (1.0 - a) * tr["y1"] + a * float(dy1)
-                tr["x2"] = (1.0 - a) * tr["x2"] + a * float(dx2)
-                tr["y2"] = (1.0 - a) * tr["y2"] + a * float(dy2)
+                score = (iou_val * 260.0) - (norm_dist * 95.0) + (h_sim * 45.0) + (w_sim * 20.0)
+                candidate_pairs.append((score, det_idx, tid))
 
-                new_cx = (tr["x1"] + tr["x2"]) * 0.5
-                new_cy = (tr["y1"] + tr["y2"]) * 0.5
-                tr["vx"] = 0.65 * tr["vx"] + 0.35 * (new_cx - old_cx)
-                tr["vy"] = 0.65 * tr["vy"] + 0.35 * (new_cy - old_cy)
-                tr["conf"] = round(0.6 * tr["conf"] + 0.4 * conf_pct, 1)
-                tr["missed_frames"] = 0
-                tr["last_seen_time"] = now
-                matched_track_ids.add(best_tid)
+        # 2. Глобальное 1-к-1 назначение от лучших пар к худшим
+        candidate_pairs.sort(key=lambda item: item[0], reverse=True)
+        matched_det_indices = set()
+        matched_track_ids = set()
 
-        # Обновляем состояние всех активных и кратковременно скрытых (coasting) треков
+        for score, det_idx, tid in candidate_pairs:
+            if det_idx in matched_det_indices or tid in matched_track_ids:
+                continue
+            matched_det_indices.add(det_idx)
+            matched_track_ids.add(tid)
+
+            dx1, dy1, dx2, dy2, conf_pct = raw_detections[det_idx]
+            tr = self.tracks[tid]
+            a = self.ema_alpha
+            old_cx = (tr["x1"] + tr["x2"]) * 0.5
+            old_cy = (tr["y1"] + tr["y2"]) * 0.5
+
+            tr["x1"] = (1.0 - a) * tr["x1"] + a * float(dx1)
+            tr["y1"] = (1.0 - a) * tr["y1"] + a * float(dy1)
+            tr["x2"] = (1.0 - a) * tr["x2"] + a * float(dx2)
+            tr["y2"] = (1.0 - a) * tr["y2"] + a * float(dy2)
+
+            new_cx = (tr["x1"] + tr["x2"]) * 0.5
+            new_cy = (tr["y1"] + tr["y2"]) * 0.5
+            tr["vx"] = 0.60 * tr["vx"] + 0.40 * (new_cx - old_cx)
+            tr["vy"] = 0.60 * tr["vy"] + 0.40 * (new_cy - old_cy)
+            tr["conf"] = round(0.60 * tr["conf"] + 0.40 * conf_pct, 1)
+            tr["missed_frames"] = 0
+            tr["hits"] += 1
+            tr["last_seen_time"] = now
+
+        # 3. Создание новых треков для несопоставленных детекций
+        for det_idx, (dx1, dy1, dx2, dy2, conf_pct) in enumerate(raw_detections):
+            if det_idx in matched_det_indices:
+                continue
+            if conf_pct < 38.0:
+                continue
+
+            new_tid = self.next_id
+            self.next_id += 1
+            foot_x = int((dx1 + dx2) * 0.5)
+            foot_y = int(dy2)
+            init_in_zone = False
+            if has_zone:
+                for poly in polygon_coords:
+                    if self._is_point_in_polygon(poly, (foot_x, foot_y)):
+                        init_in_zone = True
+                        break
+
+            self.tracks[new_tid] = {
+                "id": new_tid,
+                "x1": float(dx1), "y1": float(dy1), "x2": float(dx2), "y2": float(dy2),
+                "vx": 0.0, "vy": 0.0,
+                "conf": float(conf_pct),
+                "missed_frames": 0,
+                "hits": 1,
+                "last_seen_time": now,
+                "in_zone": init_in_zone,
+                "zone_streak_state": init_in_zone,
+                "zone_streak_count": self.zone_confirm_frames,
+                "history": [(foot_x, foot_y)]
+            }
+            matched_track_ids.add(new_tid)
+
+        # 4. Обновление видимых треков, coasting и гистерезис входа/выхода из полигона
         visible_tracks = []
         to_delete = []
 
@@ -198,12 +229,11 @@ class StablePersonTracker:
                 if (now - tr["last_seen_time"]) > self.reid_ttl_sec:
                     to_delete.append(tid)
                     continue
-                # Инерционное поддержание рамки при кратковременном перекрытии
-                if tr["missed_frames"] <= self.coast_frames:
-                    tr["x1"] += tr["vx"] * 0.7
-                    tr["y1"] += tr["vy"] * 0.7
-                    tr["x2"] += tr["vx"] * 0.7
-                    tr["y2"] += tr["vy"] * 0.7
+                if tr["missed_frames"] <= self.coast_frames and tr["hits"] >= 2:
+                    tr["x1"] += tr["vx"] * 0.65
+                    tr["y1"] += tr["vy"] * 0.65
+                    tr["x2"] += tr["vx"] * 0.65
+                    tr["y2"] += tr["vy"] * 0.65
                     tr["vx"] *= 0.85
                     tr["vy"] *= 0.85
                 else:
@@ -215,32 +245,33 @@ class StablePersonTracker:
             if len(tr["history"]) > 30:
                 tr["history"].pop(0)
 
-            curr_in_zone = self._is_point_in_polygon(polygon_coords, (foot_x, foot_y))
-
-            # Проверка входа в зону и выхода из зоны!
-            if not tr["prev_in_zone"] and curr_in_zone:
-                tr["in_zone"] = True
-                new_events.append({
-                    "person_track_id": tid,
-                    "confidence_pct": round(tr["conf"], 1),
-                    "foot_x": foot_x,
-                    "foot_y": foot_y,
-                    "event_status": "ВХОД В ЗОНУ (ПЕРЕСЕК)"
-                })
-            elif tr["prev_in_zone"] and not curr_in_zone:
-                # Человек вышел обратно за линию — снимаем пометку «ПЕРЕСЕК»!
+            if not has_zone:
                 tr["in_zone"] = False
-                new_events.append({
-                    "person_track_id": tid,
-                    "confidence_pct": round(tr["conf"], 1),
-                    "foot_x": foot_x,
-                    "foot_y": foot_y,
-                    "event_status": "ВЫХОД ИЗ ЗОНЫ (СНЯТ)"
-                })
+                tr["zone_streak_state"] = False
+                tr["zone_streak_count"] = 0
             else:
-                tr["in_zone"] = curr_in_zone
+                raw_in_zone = False
+                if has_zone:
+                    for poly in polygon_coords:
+                        if self._is_point_in_polygon(poly, (foot_x, foot_y)):
+                            raw_in_zone = True
+                            break
+                if raw_in_zone == tr["zone_streak_state"]:
+                    tr["zone_streak_count"] += 1
+                else:
+                    tr["zone_streak_state"] = raw_in_zone
+                    tr["zone_streak_count"] = 1
 
-            tr["prev_in_zone"] = curr_in_zone
+                if tr["zone_streak_count"] >= self.zone_confirm_frames and raw_in_zone != tr["in_zone"]:
+                    tr["in_zone"] = raw_in_zone
+                    ev_status = "ВХОД В ЗОНУ (ПЕРЕСЕК)" if raw_in_zone else "ВЫХОД ИЗ ЗОНЫ (СНЯТ)"
+                    new_events.append({
+                        "person_track_id": tid,
+                        "confidence_pct": round(tr["conf"], 1),
+                        "foot_x": foot_x,
+                        "foot_y": foot_y,
+                        "event_status": ev_status
+                    })
 
             visible_tracks.append({
                 "id": tid,
@@ -315,11 +346,13 @@ def download_and_prepare_80_20_dataset(db_path=DB_NAME, frame_step=6):
         local_path = v["local_video_path"]
         os.makedirs(os.path.dirname(local_path), exist_ok=True)
         if not os.path.exists(local_path) or os.path.getsize(local_path) < 10000:
+            if str(v["direct_url"]).startswith("local://"):
+                print(f"  -> [ПРОПУСК] Локальный файл {local_path} не найден на диске.")
+                continue
             print(f"  -> Загрузка {v['video_name']} ...")
             try:
-                req = urllib.request.Request(v["direct_url"], headers={"User-Agent": "Mozilla/5.0"})
-                with urllib.request.urlopen(req, timeout=90) as resp, open(local_path, "wb") as out_f:
-                    shutil.copyfileobj(resp, out_f)
+                from add_dataset import download_video_file
+                download_video_file(v["direct_url"], local_path)
                 cur.execute("UPDATE video_datasets SET is_downloaded = 1 WHERE id = ?", (v["id"],))
                 conn.commit()
                 print(f"     [OK] Сохранено ({os.path.getsize(local_path) / (1024*1024):.2f} МБ)")
